@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Show the installed version with `--version` and report it to Codex; both had stayed at 0.1.4 since 0.2.0.
+
 ## [0.2.1] - 2026-12-19
 
 - Repeat the renewal of an expired Claude Code token up to two more times, three seconds apart, when `claude plugin list` ran cleanly but renewed nothing, instead of showing an error until the next check five minutes later.
