@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-19
+
 - Show the installed version with `--version` and report it to Codex; both had stayed at 0.1.4 since 0.2.0.
 
 ## [0.2.1] - 2026-12-19
