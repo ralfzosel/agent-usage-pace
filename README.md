@@ -78,10 +78,11 @@ Use `agent-usage-pace claude --credentials-file PATH` for another credentials fi
 `CLAUDE_CODE_OAUTH_TOKEN` or `--token TOKEN` can supply an OAuth token with
 `user:profile` scope. An API key or inference-only token cannot read subscription
 usage. Claude Code's access token lasts about eight hours. When the saved one
-has expired, the script runs `claude plugin list` once, which makes Claude Code
-renew its own login without a model call, and reads the token again. If that
-fails, or the login was revoked, run `claude auth login`. A `--credentials-file`
-is never renewed.
+has expired, the script runs `claude plugin list`, which makes Claude Code renew
+its own login without a model call, and reads the token again. If the command ran
+but renewed nothing, the script repeats it up to two more times, three seconds
+apart. The error message says what failed. If it persists, or the login was
+revoked, run `claude auth login`. A `--credentials-file` is never renewed.
 
 **Codex:** install the Codex CLI and run `codex login` with ChatGPT. The script
 starts a private app-server helper and calls
