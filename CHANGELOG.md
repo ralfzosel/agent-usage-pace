@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Repeat the renewal of an expired Claude Code token up to two more times, three seconds apart, when `claude plugin list` ran cleanly but renewed nothing, instead of showing an error until the next check five minutes later.
+- Say in the error why the token could not be renewed: `claude` not found, not started, timed out, failed with an exit status, or ran without renewing.
+
 ## [0.2.0] - 2026-11-01
 
 - Renew an expired Claude Code access token automatically: the Claude provider lets Claude Code refresh its own login (`claude plugin list`, no model call) and retries once, instead of stopping with "access token has expired".

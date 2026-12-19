@@ -24,7 +24,13 @@ LOGIN_HINT = "Run `claude auth login` with your Claude subscription, then retry.
 # writes it back to its own storage; `plugin list` does so without a model call
 # (checked with Claude Code 2.1.308; `claude auth status` does not renew).
 RENEW_COMMAND = ("plugin", "list")
+RENEW_LABEL = "`claude plugin list`"
 RENEW_TIMEOUT = 60
+# The command can exit cleanly without having asked for a new token (seen with
+# 2.1.332: no lookup of the login server, while the next run renewed). A clean run
+# that renewed nothing is therefore repeated; any other failure is reported at once.
+RENEW_ATTEMPTS = 3
+RENEW_PAUSE = 3.0
 
 
 class TokenExpired(UsageError):
@@ -177,11 +183,15 @@ def parse_windows(payload: dict[str, Any]) -> list[UsageWindow]:
     return windows
 
 
-def renew_login() -> bool:
-    """Let Claude Code renew its own expired token; never touch its storage here."""
+def renew_login() -> str | None:
+    """Let Claude Code renew its own expired token; never touch its storage here.
+
+    Returns what went wrong, or None after a clean exit. A clean exit does not prove
+    that the token was renewed. The command's own output is never passed on.
+    """
     executable = shutil.which("claude")
     if not executable:
-        return False
+        return "the `claude` command was not found."
     try:
         result = subprocess.run(
             [executable, *RENEW_COMMAND],
@@ -189,9 +199,33 @@ def renew_login() -> bool:
             capture_output=True,
             timeout=RENEW_TIMEOUT,
         )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return result.returncode == 0
+    except subprocess.TimeoutExpired:
+        return f"{RENEW_LABEL} did not finish within {RENEW_TIMEOUT} seconds."
+    except OSError:
+        return f"{RENEW_LABEL} could not be started."
+    if result.returncode != 0:
+        return f"{RENEW_LABEL} failed with exit status {result.returncode}."
+    return None
+
+
+def renewed_access_token(args: argparse.Namespace) -> str:
+    """Renew the expired login and read its new token, or say why that failed."""
+    problem = f"{RENEW_LABEL} ran {RENEW_ATTEMPTS} times without renewing it."
+    for attempt in range(RENEW_ATTEMPTS):
+        if attempt:
+            time.sleep(RENEW_PAUSE)
+        failure = renew_login()
+        if failure:
+            problem = failure
+            break
+        try:
+            return read_access_token(args)
+        except TokenExpired:
+            continue
+    raise TokenExpired(
+        "Claude Code's access token has expired and could not be renewed: "
+        f"{problem} If this persists, run `claude auth login`."
+    )
 
 
 def fetch(args: argparse.Namespace) -> list[UsageWindow]:
@@ -199,7 +233,7 @@ def fetch(args: argparse.Namespace) -> list[UsageWindow]:
         token = read_access_token(args)
     except TokenExpired:
         # Only Claude Code's own storage is renewed; a credentials file stays as given.
-        if args.credentials_file or not renew_login():
+        if args.credentials_file:
             raise
-        token = read_access_token(args)
+        token = renewed_access_token(args)
     return parse_windows(fetch_usage(token, args.timeout))

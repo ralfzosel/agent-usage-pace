@@ -137,32 +137,61 @@ class AuthAndHttpTests(unittest.TestCase):
             if code == 429:
                 self.assertEqual(result.exception.retry_after, 600)
 
-    def test_expired_token_is_renewed_by_claude_code_once(self):
+    def test_expired_token_is_renewed_by_claude_code(self):
         expired = pace.TokenExpired("expired")
         payload = {"five_hour": {"utilization": 5}}
         with (
             patch.object(pace, "read_access_token", side_effect=[expired, "fresh"]) as read,
-            patch.object(pace, "renew_login", return_value=True) as renew,
+            patch.object(pace, "renew_login", return_value=None) as renew,
+            patch.object(pace.time, "sleep") as sleep,
             patch.object(pace, "fetch_usage", return_value=payload) as fetch_usage,
         ):
             windows = pace.fetch(parse_args([]))
         self.assertEqual(renew.call_count, 1)
+        sleep.assert_not_called()
         self.assertEqual(read.call_count, 2)
         self.assertEqual(fetch_usage.call_args.args[0], "fresh")
         self.assertEqual(windows[0].percent, 5)
 
-    def test_expired_token_stays_an_error_when_renewal_fails(self):
+    def test_clean_run_that_renewed_nothing_is_repeated(self):
         expired = pace.TokenExpired("expired")
-        for renewed, reads in [(False, [expired]), (True, [expired, expired])]:
-            with (
-                self.subTest(renewed=renewed),
-                patch.object(pace, "read_access_token", side_effect=reads),
-                patch.object(pace, "renew_login", return_value=renewed),
-                patch.object(pace, "fetch_usage") as fetch_usage,
-                self.assertRaises(pace.TokenExpired),
-            ):
-                pace.fetch(parse_args([]))
-            fetch_usage.assert_not_called()
+        payload = {"five_hour": {"utilization": 5}}
+        with (
+            patch.object(pace, "read_access_token", side_effect=[expired, expired, "fresh"]),
+            patch.object(pace, "renew_login", return_value=None) as renew,
+            patch.object(pace.time, "sleep") as sleep,
+            patch.object(pace, "fetch_usage", return_value=payload) as fetch_usage,
+        ):
+            pace.fetch(parse_args([]))
+        self.assertEqual(renew.call_count, 2)
+        sleep.assert_called_once_with(pace.RENEW_PAUSE)
+        self.assertEqual(fetch_usage.call_args.args[0], "fresh")
+
+    def test_renewal_gives_up_after_three_clean_runs(self):
+        with (
+            patch.object(pace, "read_access_token", side_effect=pace.TokenExpired("expired")),
+            patch.object(pace, "renew_login", return_value=None) as renew,
+            patch.object(pace.time, "sleep") as sleep,
+            patch.object(pace, "fetch_usage") as fetch_usage,
+            self.assertRaisesRegex(pace.TokenExpired, "ran 3 times without renewing it"),
+        ):
+            pace.fetch(parse_args([]))
+        self.assertEqual(renew.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+        fetch_usage.assert_not_called()
+
+    def test_failed_renewal_is_reported_without_a_repeat(self):
+        with (
+            patch.object(pace, "read_access_token", side_effect=pace.TokenExpired("expired")),
+            patch.object(pace, "renew_login", return_value="it broke.") as renew,
+            patch.object(pace.time, "sleep") as sleep,
+            patch.object(pace, "fetch_usage") as fetch_usage,
+            self.assertRaisesRegex(pace.TokenExpired, "could not be renewed: it broke. If this"),
+        ):
+            pace.fetch(parse_args([]))
+        self.assertEqual(renew.call_count, 1)
+        sleep.assert_not_called()
+        fetch_usage.assert_not_called()
 
     def test_credentials_file_is_never_renewed(self):
         with (
@@ -179,18 +208,21 @@ class AuthAndHttpTests(unittest.TestCase):
             patch.object(pace.shutil, "which", return_value="/bin/claude"),
             patch.object(pace.subprocess, "run", return_value=done) as run,
         ):
-            self.assertTrue(pace.renew_login())
+            self.assertIsNone(pace.renew_login())
         self.assertEqual(run.call_args.args[0], ["/bin/claude", "plugin", "list"])
         self.assertIs(run.call_args.kwargs["stdin"], pace.subprocess.DEVNULL)
         self.assertEqual(run.call_args.kwargs["timeout"], pace.RENEW_TIMEOUT)
 
-    def test_renew_login_failures_return_false(self):
+    def test_renew_login_names_each_failure_without_command_output(self):
         with patch.object(pace.shutil, "which", return_value=None):
-            self.assertFalse(pace.renew_login())
-        for outcome in [
-            pace.subprocess.TimeoutExpired("claude", 60),
-            OSError("missing"),
-            pace.subprocess.CompletedProcess([], 1),
+            self.assertIn("not found", pace.renew_login())
+        for outcome, expected in [
+            (pace.subprocess.TimeoutExpired("claude", 60, stderr=b"secret"), "within 60 seconds"),
+            (OSError("secret"), "could not be started"),
+            (
+                pace.subprocess.CompletedProcess([], 7, stdout=b"secret", stderr=b"secret"),
+                "exit status 7",
+            ),
         ]:
             run = (
                 {"side_effect": outcome}
@@ -202,7 +234,9 @@ class AuthAndHttpTests(unittest.TestCase):
                 patch.object(pace.shutil, "which", return_value="/bin/claude"),
                 patch.object(pace.subprocess, "run", **run),
             ):
-                self.assertFalse(pace.renew_login())
+                problem = pace.renew_login()
+            self.assertIn(expected, problem)
+            self.assertNotIn("secret", problem)
 
     def test_retry_after_dates_and_invalid_headers(self):
         with patch.object(net, "utc_now", return_value=NOW):
