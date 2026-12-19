@@ -1,8 +1,10 @@
 import contextlib
 import io
 import json
+import re
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import patch
 
 from agent_usage_pace import cli
@@ -13,6 +15,15 @@ WINDOW = UsageWindow("weekly", "Week", 25, timedelta(days=7), NOW + timedelta(da
 
 
 class CliTests(unittest.TestCase):
+    def test_version_is_the_released_one(self):
+        # Releases only change pyproject.toml; a number typed into the code falls behind.
+        pyproject = (Path(__file__).parents[1] / "pyproject.toml").read_text()
+        released = re.search(r'^version = "(.+)"$', pyproject, re.MULTILINE).group(1)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), self.assertRaises(SystemExit):
+            cli.parse_args(["--version"])
+        self.assertEqual(output.getvalue().strip(), f"agent-usage-pace {released}")
+
     def test_default_interval_and_provider_selection(self):
         self.assertEqual(cli.parse_args([]).interval, 20)
         self.assertEqual(cli.parse_args([]).claude_interval, 300)
